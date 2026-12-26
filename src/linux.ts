@@ -7,7 +7,7 @@ import { queryWords, type QuerySpec, type SortKey } from "./query.ts";
 import { parseWhen } from "./fsquery.ts";
 import type { EsRow } from "./es.ts";
 import type { LocateClient, PathQuery } from "./locate.ts";
-import { foldDupes, nameSizeGroups, type DuEntry, type DuEntryTree, type DuResult, type DuTreeResult, type DupesResult, type ExtEntry, type FindResult } from "./core.ts";
+import { foldDupes, nameSizeGroups, type DupesResult, type ExtEntry, type FindResult } from "./core.ts";
 import { SKIPPED_DIRS, GREP_MAX_BYTES, readCandidates, type GrepOptions, type MainGrepResult } from "./grep.ts";
 
 export interface LxRow extends EsRow {
@@ -237,64 +237,6 @@ export function toFind(c: Collected, spec: QuerySpec): LxFindResult {
     gone: c.gone,
     sampled: c.sampled,
   };
-}
-
-export interface FolderTotals {
-  /** Bytes under each folder. */
-  totals: Map<string, number>;
-  /** Immediate entries of each folder. */
-  children: Map<string, LxRow[]>;
-  grandTotal: number;
-}
-
-/**
- * Folder totals from one listing of the subtree: each file's bytes go to every
- * folder above it, up to `root`. Hard links count once.
- */
-export function folderTotals(rows: LxRow[], root: string): FolderTotals {
-  const totals = new Map<string, number>();
-  const children = new Map<string, LxRow[]>();
-  const seen = new Set<string>();
-  let grandTotal = 0;
-  for (const r of rows) {
-    if (r.filename === root || !isUnder(r.filename, root)) continue;
-    const parent = parentOf(r.filename);
-    const list = children.get(parent);
-    if (list) list.push(r);
-    else children.set(parent, [r]);
-    if (r.kind === "dir" || seen.has(r.id)) continue;
-    seen.add(r.id);
-    grandTotal += r.bytes;
-    for (let d = parent; isUnder(d, root); d = parentOf(d)) {
-      totals.set(d, (totals.get(d) ?? 0) + r.bytes);
-      if (d === root || d === "/") break;
-    }
-  }
-  return { totals, children, grandTotal };
-}
-
-function entriesOf(dir: string, t: FolderTotals): DuEntry[] {
-  return (t.children.get(dir) ?? [])
-    .map((r): DuEntry => ({ path: r.filename, name: nameOf(r.filename), size: r.kind === "dir" ? (t.totals.get(r.filename) ?? 0) : r.bytes, kind: r.kind === "dir" ? "folder" : "file" }))
-    .sort((a, b) => b.size - a.size);
-}
-
-export function toDu(rows: LxRow[], root: string, limit: number): DuResult {
-  const t = folderTotals(rows, root);
-  const entries = entriesOf(root, t);
-  const fileTotal = entries.filter((e) => e.kind === "file").reduce((n, e) => n + e.size, 0);
-  return { root, entries: entries.slice(0, limit), folderTotal: t.grandTotal - fileTotal, fileTotal, grandTotal: t.grandTotal };
-}
-
-export function toDuTree(rows: LxRow[], root: string, depth: number, perLevel: number, minShare = 0.02): DuTreeResult {
-  const t = folderTotals(rows, root);
-  const level = (dir: string, remaining: number, d: number, parentTotal: number): DuEntryTree[] =>
-    entriesOf(dir, t).slice(0, perLevel).map((e) => {
-      const node: DuEntryTree = { ...e, depth: d };
-      if (remaining > 1 && e.kind === "folder" && e.size >= parentTotal * minShare) node.children = level(e.path, remaining - 1, d + 1, e.size);
-      return node;
-    });
-  return { root, entries: level(root, depth, 0, t.grandTotal), grandTotal: t.grandTotal, depth, perLevel, minShare };
 }
 
 export function toExt(c: Collected, cap: number): { entries: ExtEntry[]; scanned: number; total: number; sampled: boolean } {

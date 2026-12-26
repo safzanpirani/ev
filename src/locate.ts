@@ -56,6 +56,49 @@ export interface MountPlan {
 
 const unescape = (s: string) => s.replace(/\\(\d{3})/g, (_, o: string) => String.fromCharCode(parseInt(o, 8)));
 
+interface Mount extends MountEntry {
+  dev: string;
+  root: string;
+}
+
+function parseMounts(mountinfo: string): Mount[] {
+  return mountinfo.split("\n").filter(Boolean).map((line) => {
+    const [pre = "", post = ""] = line.split(" - ");
+    const f = pre.split(" ");
+    return { dev: f[2] ?? "", root: unescape(f[3] ?? "/"), path: unescape(f[4] ?? ""), fs: post.split(" ")[0] ?? "" };
+  });
+}
+
+/** This machine's mount table; empty when /proc is missing. */
+export function readMountinfo(): string {
+  try {
+    return readFileSync("/proc/self/mountinfo", "utf8");
+  } catch {
+    return "";
+  }
+}
+
+const onDisk = (m: Mount) => m.fs !== "autofs" && !PRUNE_FS.includes(m.fs);
+const inside = (p: string, dir: string) => p.startsWith(dir === "/" ? "/" : `${dir}/`);
+
+/** Pure over /proc/self/mountinfo: the disks mounted somewhere below `dir`. */
+export function diskMountsBelow(mountinfo: string, dir: string): string[] {
+  return [...new Set(parseMounts(mountinfo).filter((m) => m.path !== dir && inside(m.path, dir) && onDisk(m)).map((m) => m.path))];
+}
+
+/**
+ * Pure over /proc/self/mountinfo: what PRUNE_PATHS keeps out of the index although it lies on a
+ * disk. /tmp counts unless it is a tmpfs; /run does not, but a USB disk mounted in it does.
+ */
+export function prunedDiskPaths(mountinfo: string): string[] {
+  const mounts = parseMounts(mountinfo);
+  return PRUNE_PATHS.flatMap((p) => {
+    // The deepest mount holds the path; of two on one path, the later one is on top.
+    const host = mounts.filter((m) => m.path === p || inside(p, m.path)).sort((a, b) => a.path.length - b.path.length).at(-1);
+    return host && onDisk(host) ? [p] : diskMountsBelow(mountinfo, p);
+  });
+}
+
 /**
  * Pure over /proc/self/mountinfo: which mounts the index covers.
  *
@@ -67,11 +110,7 @@ const unescape = (s: string) => s.replace(/\\(\d{3})/g, (_, o: string) => String
  *   as /home (root /@home beside / at /@) are separate trees and stay in.
  */
 export function mountPlan(mountinfo: string): MountPlan {
-  const mounts = mountinfo.split("\n").filter(Boolean).map((line) => {
-    const [pre = "", post = ""] = line.split(" - ");
-    const f = pre.split(" ");
-    return { dev: f[2] ?? "", root: unescape(f[3] ?? "/"), path: unescape(f[4] ?? ""), fs: post.split(" ")[0] ?? "" };
-  });
+  const mounts = parseMounts(mountinfo);
   const plan: MountPlan = { indexed: [], skipped: [], prune: [] };
   const pruneFs = new Set(PRUNE_FS);
   mounts.forEach((m, i) => {

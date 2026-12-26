@@ -1,7 +1,7 @@
 import { test, expect, describe } from "bun:test";
-import { collect, planQueries, toDu, toDuTree, toDupes, toFind, type LxRow } from "../src/linux.ts";
+import { collect, planQueries, toDupes, toFind, type LxRow } from "../src/linux.ts";
 import { linuxNotes } from "../src/linuxcli.ts";
-import { automountsToWake, mountPlan, type LocateClient, type PathQuery } from "../src/locate.ts";
+import { automountsToWake, diskMountsBelow, mountPlan, prunedDiskPaths, type LocateClient, type PathQuery } from "../src/locate.ts";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -98,16 +98,6 @@ describe("listings and rollups", () => {
   });
   const all = ["/r", "/r/big", "/r/big/a.bin", "/r/big/link.bin", "/r/big/deep", "/r/big/deep/b.bin", "/r/small", "/r/small/c.bin", "/r/loose.txt"];
 
-  test("du sums each folder from one listing and counts a hard-linked file once", async () => {
-    const c = await collect(fakeLocate(() => all).locate, { terms: [], under: "/r" }, { cap: 100, now: NOW, stat: disk });
-    const r = toDu(c.rows, "/r", 10);
-    expect(r.entries.map((e) => [e.name, e.size])).toEqual([["big", 900], ["small", 50], ["loose.txt", 30]]);
-    expect(r.grandTotal).toBe(980);
-    expect(r.fileTotal).toBe(30);
-    const t = toDuTree(c.rows, "/r", 2, 2, 0.02);
-    expect(t.entries[0]!.children!.map((e) => e.name)).toEqual(["a.bin", "link.bin"]);
-  });
-
   test("find sorts by size and totals hard links once", async () => {
     const c = await collect(fakeLocate(() => all).locate, { terms: [], under: "/r", type: "files" }, { cap: 100, now: NOW, stat: disk });
     const r = toFind(c, { terms: [], sort: "size", limit: 2 });
@@ -146,6 +136,24 @@ test("the mount plan indexes subvolumes and mounted automounts, prunes binds and
   expect(p.indexed.map((m) => m.path)).toEqual(["/", "/home", "/mnt/shared", "/mnt/windows-c", "/mnt/My Drive"]);
   expect(p.prune).toEqual(["/var/lib/jellyfin", "/mnt/nvme-500gb"]);
   expect(p.skipped.map((m) => m.why)).toEqual(["bind mount of /mnt/shared", "automount with nothing mounted", "network or FUSE drive"]);
+});
+
+test("folders kept out of the index are named only when they lie on a disk", () => {
+  const mountinfo = [
+    "33 2 0:30 /@ / rw - btrfs /dev/nvme0n1p9 rw,subvol=/@",
+    "26 33 0:24 / /proc rw - proc proc rw",
+    "27 33 0:25 / /sys rw - sysfs sys rw",
+    "28 33 0:6 / /dev rw - devtmpfs dev rw",
+    "29 33 0:26 / /run rw - tmpfs run rw",
+    "31 33 0:40 / /tmp rw - tmpfs tmpfs rw",
+    "34 33 0:30 /@cache /var/cache rw - btrfs /dev/nvme0n1p9 rw,subvol=/@cache",
+    "70 29 0:60 / /run/user/1000 rw - tmpfs tmpfs rw",
+    "71 70 0:61 / /run/user/1000/doc rw - fuse.portal portal rw",
+    "72 29 8:17 / /run/media/me/My\\040Stick rw - exfat /dev/sdb1 rw",
+  ].join("\n");
+  expect(prunedDiskPaths(mountinfo)).toEqual(["/run/media/me/My Stick", "/var/tmp", "/var/cache", "/.snapshots", "/var/lib/docker"]);
+  expect(diskMountsBelow(mountinfo, "/run/media")).toEqual(["/run/media/me/My Stick"]);
+  expect(diskMountsBelow(mountinfo, "/run/media/me/My Stick")).toEqual([]);
 });
 
 // Seen 2026-10-24 right after a boot: the hourly index ran before anything had opened the NTFS drives,

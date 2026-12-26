@@ -6,9 +6,9 @@ import type { QuerySpec, SortKey } from "./query.ts";
 import { duration, humanSize, renderDu, renderDuTree, renderDupes, renderExt } from "./render.ts";
 import { renderGrepLines } from "./macrender.ts";
 import { mainGrepSummary } from "./grep.ts";
-import { makeLocate, defaultRun, mountPlan, currentMountPlan, PRUNE_PATHS, type LocateClient, type MountPlan, type Run } from "./locate.ts";
-import { SizeAccumulator, cachedDu, cachedDuTree, defaultSizesDb, openSizes, saveSizes, walk } from "./sizes.ts";
-import { collect, grepLinux, toDu, toDuTree, toDupes, toExt, toFind, type Collected, type LxFindResult } from "./linux.ts";
+import { makeLocate, defaultRun, mountPlan, currentMountPlan, diskMountsBelow, prunedDiskPaths, readMountinfo, PRUNE_PATHS, type LocateClient, type MountPlan, type Run } from "./locate.ts";
+import { SizeAccumulator, cachedDu, cachedDuTree, defaultSizesDb, openSizes, saveSizes, walk, walkedSizes, type SizeCache } from "./sizes.ts";
+import { collect, grepLinux, toDupes, toExt, toFind, type Collected, type LxFindResult } from "./linux.ts";
 import type { DupesResult, NotCounted } from "./core.ts";
 import { existingDir, withDirs, type MacFlags } from "./maccli.ts";
 
@@ -24,6 +24,8 @@ export interface LinuxContext {
   run?: Run;
   /** Folder-size cache path, for tests. */
   sizesDb?: string;
+  /** The find(1) that reads folders outside the size cache, for tests. */
+  find?: string;
   now?: () => number;
 }
 
@@ -56,6 +58,15 @@ export function notCountedNote(missing: NotCounted[]): string[] {
   const shown = missing.slice(0, 5).map((m) => `${m.path} (${m.why})`).join(", ");
   const more = missing.length > 5 ? ` and ${(missing.length - 5).toLocaleString()} more` : "";
   return [`-- Not counted: ${shown}${more}. The real totals are larger.`];
+}
+
+/** A folder the size cache does not know (left out of the index, made since, or no cache yet), read from disk. */
+async function sizesNow(root: string, now: number, find?: string): Promise<SizeCache> {
+  const acc = new SizeAccumulator();
+  const missing = await walk([root], [], acc, undefined, find);
+  // The walk stops at another filesystem, but goes into a bind mount of its own.
+  for (const path of diskMountsBelow(readMountinfo(), root)) if (!acc.dirs.get(path)?.files) missing.push({ path, why: "separate mount" });
+  return walkedSizes(acc, missing, now);
 }
 
 /**
@@ -91,6 +102,7 @@ export async function runLinux(cmd: string, f: MacFlags, ctx: LinuxContext): Pro
       const start = Date.now();
       const acc = new SizeAccumulator();
       const missing = await walk(roots, [...PRUNE_PATHS, ...plan.prune], acc);
+      for (const path of prunedDiskPaths(readMountinfo())) if (existsSync(path)) missing.push({ path, why: "not indexed" });
       const sizesPath = ctx.sizesDb ?? defaultSizesDb();
       saveSizes(sizesPath, acc, missing);
       const sizesMs = Date.now() - start;
@@ -147,35 +159,25 @@ export async function runLinux(cmd: string, f: MacFlags, ctx: LinuxContext): Pro
       if (!path) throw new Error("ev du needs a path, e.g. 'ev du /mnt/shared'");
       const root = existingDir(path, "ev du");
       const depth = ctx.intFlag(f, "--depth", 1);
-      const sizes = openSizes(ctx.sizesDb ?? defaultSizesDb());
-      if (sizes?.total(root)) {
-        const gaps = notCountedNote(sizes.notCounted(root));
-        try {
-          if (depth > 1) {
-            const t = cachedDuTree(sizes, root, depth, ctx.intFlag(f, "-n", 12));
-            ctx.out(json ? JSON.stringify(t, null, 2) : renderDuTree(t));
-          } else {
-            const r = cachedDu(sizes, root, ctx.intFlag(f, "-n", 40));
-            ctx.out(json ? JSON.stringify(r, null, 2) : renderDu(r));
-          }
-          if (!json) say(gaps);
-          if (!json && now - sizes.builtAt > STALE_MS) say([`-- Folder totals come from the index built ${duration(now - sizes.builtAt)} ago; loose files are current. 'ev index' refreshes it.`]);
-        } finally {
-          sizes.close();
+      const saved = openSizes(ctx.sizesDb ?? defaultSizesDb());
+      // A folder without files in the cache may be the mount point of a drive the index skips.
+      const known = saved?.total(root)?.files ? saved : null;
+      if (!known) saved?.close();
+      const sizes = known ?? await sizesNow(root, now, ctx.find);
+      const gaps = notCountedNote(sizes.notCounted(root));
+      try {
+        if (depth > 1) {
+          const t = cachedDuTree(sizes, root, depth, ctx.intFlag(f, "-n", 12));
+          ctx.out(json ? JSON.stringify(t, null, 2) : renderDuTree(t));
+        } else {
+          const r = cachedDu(sizes, root, ctx.intFlag(f, "-n", 40));
+          ctx.out(json ? JSON.stringify(r, null, 2) : renderDu(r));
         }
-        return 0;
+        if (!json) say(gaps);
+        if (!json && now - sizes.builtAt > STALE_MS) say([`-- Folder totals come from the index built ${duration(now - sizes.builtAt)} ago; loose files are current. 'ev index' refreshes it.`]);
+      } finally {
+        sizes.close();
       }
-      sizes?.close();
-      // Not in the size cache (built before this folder existed, or no cache yet): add up its files now.
-      const c = await collect(locate, { terms: [], under: root }, { cap, now });
-      if (depth > 1) {
-        const t = toDuTree(c.rows, root, depth, ctx.intFlag(f, "-n", 12));
-        ctx.out(json ? JSON.stringify(t, null, 2) : renderDuTree(t));
-      } else {
-        const r = toDu(c.rows, root, ctx.intFlag(f, "-n", 40));
-        ctx.out(json ? JSON.stringify(r, null, 2) : renderDu(r));
-      }
-      if (!json) say(linuxNotes(c, locate.builtAt(), now, cap));
       return 0;
     }
 

@@ -159,13 +159,33 @@ export function saveSizes(path: string, acc: SizeAccumulator, missing: NotCounte
 }
 
 export interface SizeCache {
-  path: string;
   builtAt: number;
   total(dir: string): FolderSize | null;
   children(dir: string): Array<{ path: string } & FolderSize>;
   /** Folders in `dir`, itself included, whose contents its total leaves out. */
   notCounted(dir: string): NotCounted[];
   close(): void;
+}
+
+const inside = (p: string, dir: string) => p === dir || p.startsWith(dir === "/" ? "/" : `${dir}/`);
+
+/** The totals of a walk made just now, read like a saved cache. */
+export function walkedSizes(acc: SizeAccumulator, missing: NotCounted[], now: number): SizeCache {
+  const children = new Map<string, Array<{ path: string } & FolderSize>>();
+  for (const [path, size] of acc.dirs) {
+    if (path === "/") continue;
+    const parent = parentOf(path);
+    const list = children.get(parent);
+    if (list) list.push({ path, ...size });
+    else children.set(parent, [{ path, ...size }]);
+  }
+  return {
+    builtAt: now,
+    total: (dir) => acc.dirs.get(dir) ?? null,
+    children: (dir) => children.get(dir) ?? [],
+    notCounted: (dir) => missing.filter((m) => inside(m.path, dir) || inside(dir, m.path)),
+    close: () => {},
+  };
 }
 
 export function openSizes(path: string = defaultSizesDb()): SizeCache | null {
@@ -175,10 +195,8 @@ export function openSizes(path: string = defaultSizesDb()): SizeCache | null {
   const children = db.prepare<{ path: string } & FolderSize, [string]>("SELECT path, bytes, files FROM dirs WHERE parent = ? ORDER BY bytes DESC");
   // A cache written by an older ev has no such table.
   const hasMissing = db.query("SELECT 1 FROM sqlite_master WHERE name = 'missing'").get() !== null;
-  const missing = hasMissing ? db.query<NotCounted, []>("SELECT path, why FROM missing ORDER BY path").all() : [];
-  const inside = (p: string, dir: string) => p === dir || p.startsWith(dir === "/" ? "/" : `${dir}/`);
+  const missing = hasMissing ? db.query<NotCounted, []>("SELECT path, why FROM missing ORDER BY why <> 'not indexed', path").all() : [];
   return {
-    path,
     builtAt: statSync(path).mtimeMs,
     total: (dir) => total.get(dir) ?? null,
     children: (dir) => children.all(dir),

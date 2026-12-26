@@ -4,6 +4,7 @@ import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SizeAccumulator, saveSizes, openSizes, cachedDu, cachedDuTree, walk } from "../src/sizes.ts";
+import { runLinux } from "../src/linuxcli.ts";
 
 test("folder totals reach every ancestor up to / and count a hard-linked file once", () => {
   const acc = new SizeAccumulator();
@@ -128,6 +129,56 @@ test("walk enters subvolumes that are no mounts, and du names what it could not 
     } finally {
       cache.close();
     }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("du reads a folder the size cache does not know from disk", async () => {
+  const dir = realpathSync(await mkdtemp(join(tmpdir(), "ev-du-")));
+  try {
+    const root = join(dir, "cache");
+    await mkdir(join(root, "pkg"), { recursive: true });
+    await writeFile(join(root, "loose.txt"), "x".repeat(30));
+    const find = await fakeFind(dir, {
+      [root]: {
+        records: [`d 1 40:1 1 ${root}`, `d 1 40:2 1 ${root}/pkg`, `f 5000 40:3 1 ${root}/pkg/a.zst`, `d 1 40:4 1 ${root}/private`, `f 30 40:5 1 ${root}/loose.txt`],
+        stderr: `find: '${root}/private': Permission denied\n`,
+        end: "exit 1",
+      },
+    });
+    const sizesDb = join(dir, "sizes.db");
+    const acc = new SizeAccumulator();
+    acc.file(join(dir, "indexed.bin"), 1, "40:9", 1);
+    saveSizes(sizesDb, acc, [{ path: root, why: "not indexed" }]);
+
+    const du = async (path: string, flags: string[]) => {
+      const out: string[] = [];
+      const code = await runLinux("du", { positional: [path], str: new Map(), multi: new Map(), bool: new Set(flags) }, {
+        buildSpec: () => ({ terms: [] }),
+        intFlag: (_f, name, fallback) => (name === "--depth" && flags.includes("tree") ? 2 : fallback),
+        roots: () => [],
+        printListing: () => {},
+        out: (s) => out.push(s),
+        err: () => {},
+        defaultLimit: 50,
+        locate: { db: "/x/plocate.db", paths: async () => [], build: async () => ({ ms: 0 }), builtAt: () => Date.now() },
+        sizesDb,
+        find,
+      });
+      expect(code).toBe(0);
+      return out;
+    };
+    const r = JSON.parse((await du(root, ["--json"]))[0]!);
+    expect(r).toMatchObject({ grandTotal: 5030, folderTotal: 5000, fileTotal: 30, notCounted: [{ path: `${root}/private`, why: "permission denied" }] });
+    expect(r.entries.map((e: { name: string }) => e.name)).toEqual(["pkg", "loose.txt", "private"]);
+    expect(JSON.parse((await du(root, ["--json", "tree"]))[0]!).grandTotal).toBe(5030);
+    // The parent comes from the cache and names what it leaves out.
+    expect((await du(dir, [])).join("\n")).toContain(`Not counted: ${root} (not indexed)`);
+    // The mount point of a skipped drive is in the cache, but empty.
+    acc.dir(root);
+    saveSizes(sizesDb, acc);
+    expect(JSON.parse((await du(root, ["--json"]))[0]!).grandTotal).toBe(5030);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
