@@ -344,7 +344,7 @@ describe("backend selection", () => {
 });
 
 describe("native content queries through the macOS frontend", () => {
-  async function run(terms: string[], extra: { json?: boolean; quiet?: boolean; offset?: number; pattern?: string; cmd?: string } = {}) {
+  async function run(terms: string[], extra: { json?: boolean; quiet?: boolean; offset?: number; pattern?: string; cmd?: string; answer?: Transport } = {}) {
     const requests: Record<string, unknown>[] = [];
     const output: string[] = [];
     const errors: string[] = [];
@@ -364,7 +364,7 @@ describe("native content queries through the macOS frontend", () => {
       now: () => NOW,
       client: makeFsearchClient(async (req) => {
         requests.push(req);
-        return reply(REAL.grep);
+        return extra.answer ? extra.answer(req) : reply(REAL.grep);
       }),
     };
     const code = await runFsearch(extra.cmd ?? "find", f, ctx);
@@ -375,7 +375,7 @@ describe("native content queries through the macOS frontend", () => {
     test(`${word} keeps its native pattern and receives a content result`, async () => {
       const r = await run([word, "live"], { json: true });
       expect(r.code).toBe(0);
-      expect(r.requests).toEqual([{ q: `${word} live ext:rs`, limit: 1, op: "grep" }]);
+      expect(r.requests).toEqual([{ q: `${word} live ext:rs`, limit: 1, op: "grep", per_file: 1001 }]);
       expect(JSON.parse(r.output[0]!)).toMatchObject({
         files: [{ path: "/Users/safzan/Development/vendor/fsearch/src/live.rs", matches: [{ line: 201 }] }],
         source: "scan", complete: true, shown: 1, offset: 0,
@@ -386,7 +386,7 @@ describe("native content queries through the macOS frontend", () => {
 
   test("quoted native patterns keep spaces and content rendering, not name rows", async () => {
     const r = await run(["grep:pub fn"]);
-    expect(r.requests[0]).toEqual({ q: '"grep:pub fn" ext:rs', limit: 1, op: "grep" });
+    expect(r.requests[0]).toEqual({ q: '"grep:pub fn" ext:rs', limit: 1, op: "grep", per_file: 1001 });
     expect(r.output[0]).toContain("pub fn apply_dir");
     expect(r.output[0]).toContain("201");
     expect(r.errors).toHaveLength(1);
@@ -401,7 +401,34 @@ describe("native content queries through the macOS frontend", () => {
 
   test("explicit content flags retain daemon precedence over native words", async () => {
     const r = await run(["sym:apply_dir"], { json: true, pattern: 'say "hi"' });
-    expect(r.requests[0]).toEqual({ q: "sym:apply_dir ext:rs", limit: 1, op: "grep", pattern: 'say "hi"', mode: "literal" });
+    expect(r.requests[0]).toEqual({ q: "sym:apply_dir ext:rs", limit: 1, op: "grep", pattern: 'say "hi"', mode: "literal", per_file: 1001 });
+  });
+
+  test("every matching line of a file is printed, and a file past the line cap is named as cut", async () => {
+    // The daemon keeps `per_file` lines, 5 unless told, and does not mark a file it cut.
+    const lines = (n: number): Transport => async (req) => {
+      const matches = Array.from({ length: Math.min(n, Number(req["per_file"] ?? 5)) }, (_, i) => ({ line: i + 1, text: "hit" }));
+      return { ...reply(REAL.grep), files: [{ path: "/w/a.rs", matches }] };
+    };
+    const whole = await run([], { pattern: "hit", answer: lines(1000) });
+    expect(whole.output[0]!.split("\n")).toHaveLength(1000);
+    expect(whole.errors[0]).not.toContain("only the first");
+
+    const cut = await run([], { pattern: "hit", answer: lines(1001) });
+    expect(cut.output[0]!.split("\n")).toHaveLength(1000);
+    expect(cut.errors[0]).toContain("only the first 1,000 matching lines are given for 1 file");
+    const json = await run([], { pattern: "hit", json: true, answer: lines(1001) });
+    expect(JSON.parse(json.output[0]!).files[0].moreLines).toBe(true);
+  });
+
+  test("a page filled by -n says that more files may match", async () => {
+    // The daemon reports complete:true for a page its limit filled; only `next` tells.
+    const more: Transport = async () => ({ ...reply(REAL.grep), candidates: 900, read: 120, next: 120 });
+    expect((await run([], { pattern: "apply_dir", answer: more })).errors[0]).toContain("raise -n or page with --offset");
+    expect(JSON.parse((await run([], { pattern: "apply_dir", json: true, answer: more })).output[0]!)).toMatchObject({ complete: true, truncated: true });
+
+    expect((await run([], { pattern: "apply_dir" })).errors[0]).not.toContain("more files may match");
+    expect(JSON.parse((await run([], { pattern: "apply_dir", json: true })).output[0]!).truncated).toBe(false);
   });
 
   test("name-only verbs reject native content words before contacting the daemon", async () => {

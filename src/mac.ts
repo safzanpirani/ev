@@ -15,7 +15,7 @@ import type { EsRow } from "./es.ts";
 import type { ExtEntry, FindResult } from "./core.ts";
 import type { QuerySpec, SortKey } from "./query.ts";
 import { buildFsQuery, isFsContentQuery, parseWhen, UnsupportedFlag } from "./fsquery.ts";
-import type { DaemonFacts, FsearchClient, FsGrepReply, FsHit, FsStatus } from "./fsearch.ts";
+import type { DaemonFacts, FsearchClient, FsGrepFile, FsGrepReply, FsHit, FsStatus } from "./fsearch.ts";
 import { FsearchError } from "./fsearch.ts";
 
 /** Matches fetched to count a find. Pinned: 10,000 hits is ~1.7 MB of JSON and ~35 ms on a 4M-entry index. */
@@ -240,6 +240,9 @@ export async function byExtension(fs: FsearchClient, root: string, cap: number, 
   return { entries, scanned: hits.length, total: base.hits.length, sampled: !base.complete, totalExact: base.complete };
 }
 
+/** Matching lines kept per file. A file with more is marked `moreLines`. */
+export const GREP_LINES_PER_FILE = 1000;
+
 export interface GrepResult extends FsGrepReply {
   /** Files shown after --offset and -n. */
   shown: number;
@@ -256,8 +259,11 @@ export async function grep(
   if (spec.sort) throw new UnsupportedFlag("--sort with --grep", "content matches come back in fsearch's order");
   const offset = spec.offset ?? 0;
   const limit = spec.limit ?? 50;
-  const reply = await fs.grep(buildFsQuery(spec, { limit: offset + limit, now, grep: pattern.literal, grepRegex: pattern.regex }));
-  const files = reply.files.slice(offset, offset + limit);
+  const req = buildFsQuery(spec, { limit: offset + limit, now, grep: pattern.literal, grepRegex: pattern.regex });
+  // One line more than is kept, so a file with exactly that many is known to be whole.
+  const reply = await fs.grep({ ...req, per_file: GREP_LINES_PER_FILE + 1 });
+  const files = reply.files.slice(offset, offset + limit).map((f): FsGrepFile =>
+    f.matches.length > GREP_LINES_PER_FILE ? { ...f, matches: f.matches.slice(0, GREP_LINES_PER_FILE), moreLines: true } : f);
   return { ...reply, files, shown: files.length, offset };
 }
 

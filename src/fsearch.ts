@@ -25,6 +25,8 @@ export interface FsHit {
 export interface FsGrepFile {
   path: string;
   matches: Array<{ line: number; text: string }>;
+  /** Set when the file has more matching lines than `matches` holds. */
+  moreLines?: true;
 }
 
 export interface FsGrepReply {
@@ -34,6 +36,8 @@ export interface FsGrepReply {
   read: number;
   /** False when the time budget ran out before every candidate was read. */
   complete: boolean;
+  /** True when candidates were left unread, so more files may match. A page filled by `limit` is still `complete`. */
+  truncated: boolean;
   /** "index" (trigram content index) or "scan" (outside it, read from disk). */
   source: string;
   /** Files still waiting for the content index. */
@@ -123,6 +127,7 @@ export function parseGrep(reply: Record<string, unknown>): FsGrepReply {
     candidates: Number(r["candidates"] ?? 0),
     read: Number(r["read"] ?? 0),
     complete: r["complete"] !== false,
+    truncated: r["next"] !== undefined,
     source: String(r["source"] ?? ""),
     indexing: Number(r["indexing"] ?? 0),
     took_us: Number(r["took_us"] ?? 0),

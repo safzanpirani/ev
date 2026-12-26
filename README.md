@@ -141,7 +141,9 @@ What differs from Everything:
 - Content search is smart-case and covers text files. Its index leaves out
   `node_modules`, `Library`, `vendor`, build output and caches, so an unscoped
   `--grep` misses them; scope it with `--under` into such a folder and fsearch
-  scans disk instead.
+  scans disk instead. It gives up to 1,000 matching lines per file. The summary
+  says when a file has more (JSON: `moreLines`) and when `-n` was reached before
+  every candidate was read (JSON: `truncated`).
   Native `grep:`, `regex:` and `sym:` words (including `content:` and `symbol:`
   aliases) use the same content result and `--json` shape as `--grep`, including
   line matches, `-n`, `--offset` and `-q`. For example,

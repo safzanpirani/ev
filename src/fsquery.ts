@@ -14,6 +14,8 @@ export interface FsRequest {
   op?: "grep";
   pattern?: string;
   mode?: "literal" | "regex";
+  /** Matching lines returned per file; the daemon keeps 5 when this is absent. */
+  per_file?: number;
 }
 
 export interface FsQueryOptions {

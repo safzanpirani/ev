@@ -1,7 +1,7 @@
 // Pure rendering for the macOS (fsearch) backend: data in, string out.
 
 import { humanSize, renderFind, summaryLine } from "./render.ts";
-import type { GrepResult, MacDoctorReport, MacExtResult, MacFindResult } from "./mac.ts";
+import { GREP_LINES_PER_FILE, type GrepResult, type MacDoctorReport, type MacExtResult, type MacFindResult } from "./mac.ts";
 
 /** The es summary line when the total is exact; otherwise say it is a floor, never a count. */
 export function macSummaryLine(r: MacFindResult): string {
@@ -35,8 +35,11 @@ export function renderGrepLines(r: Pick<GrepResult, "files">): string {
 export function grepSummaryLine(r: GrepResult): string {
   const files = `${r.shown.toLocaleString()} file${r.shown === 1 ? "" : "s"} with matches`;
   const work = `read ${r.read.toLocaleString()} of ${r.candidates.toLocaleString()} candidate files ${r.source === "index" ? "via the content index" : "by scanning disk (outside the content index)"}`;
+  const cut = r.files.filter((f) => f.moreLines).length;
   const notes = [
     !r.complete ? "search stopped at its time budget, so more files may match" : "",
+    r.complete && r.truncated ? "stopped once -n files matched, so more files may match: raise -n or page with --offset" : "",
+    cut ? `only the first ${GREP_LINES_PER_FILE.toLocaleString()} matching lines are given for ${cut.toLocaleString()} file${cut === 1 ? "" : "s"}` : "",
     r.indexing > 0 ? `${r.indexing.toLocaleString()} files still waiting for the content index` : "",
   ].filter(Boolean);
   return `-- ${files}; ${work}.${notes.length ? ` ${notes.join("; ")}.` : ""}`;
