@@ -1,4 +1,6 @@
 import { test, expect, describe } from "bun:test";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildFsQuery, parseWhen, UnsupportedFlag, type FsRequest } from "../src/fsquery.ts";
 import { makeFsearchClient, parseGrep, parseHits, parseStatus, FsearchError, type FsHit, type Transport } from "../src/fsearch.ts";
@@ -436,6 +438,41 @@ describe("native content queries through the macOS frontend", () => {
       await expect(run(["sym:apply_dir"], { cmd })).rejects.toThrow(/ev find/);
     }
   });
+});
+
+test("a folder that does not exist is refused by name on macOS, not answered with 0 matches", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "ev-mac-")));
+  const requests: Record<string, unknown>[] = [];
+  const run = (cmd: string, positional: string[], spec: { under?: string; parent?: string } = {}) =>
+    runFsearch(cmd, { positional, str: new Map(), multi: new Map(), bool: new Set() }, {
+      buildSpec: (_flags, words, limit) => ({ terms: words, limit, ...spec }),
+      intFlag: (_flags, _name, fallback) => fallback,
+      roots: () => [],
+      out: () => {},
+      err: () => {},
+      defaultLimit: 5,
+      now: () => NOW,
+      client: makeFsearchClient(async (req) => {
+        requests.push(req);
+        return reply(REAL.empty);
+      }),
+    });
+  try {
+    const typo = join(root, "typo");
+    for (const cmd of ["find", "recent", "count", "size"]) {
+      await expect(run(cmd, ["x"], { under: typo })).rejects.toThrow(`--under: '${typo}' does not exist`);
+      await expect(run(cmd, ["x"], { parent: typo })).rejects.toThrow(`--parent: '${typo}' does not exist`);
+    }
+    for (const cmd of ["big", "ext"]) await expect(run(cmd, [typo])).rejects.toThrow(`ev ${cmd}: '${typo}' does not exist`);
+    expect(requests).toEqual([]);
+
+    // An empty folder that exists still answers.
+    expect(await run("find", ["x"], { under: root })).toBe(0);
+    expect(await run("big", [root])).toBe(0);
+    expect(requests.every((r) => String(r["q"]).includes(`in:${root}`))).toBe(true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 describe("cli on each backend", () => {

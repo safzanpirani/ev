@@ -3,7 +3,7 @@
 
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import type { QuerySpec, SortKey } from "./query.ts";
 import { buildFsQuery, isFsContentQuery } from "./fsquery.ts";
 import { humanSize, renderRows } from "./render.ts";
@@ -61,11 +61,18 @@ export function resolveDir(p: string, home = homedir(), cwd = process.cwd()): st
   }
 }
 
-function withDirs(spec: QuerySpec): QuerySpec {
+/** ~ and relative paths resolved, and a missing folder refused rather than answered with 0B. */
+export function existingDir(p: string, what: string): string {
+  const abs = resolveDir(p);
+  if (!existsSync(abs)) throw new Error(`${what}: '${abs}' does not exist on this machine`);
+  return abs;
+}
+
+export function withDirs(spec: QuerySpec): QuerySpec {
   return {
     ...spec,
-    ...(spec.under ? { under: resolveDir(spec.under) } : {}),
-    ...(spec.parent ? { parent: resolveDir(spec.parent) } : {}),
+    ...(spec.under ? { under: existingDir(spec.under, "--under") } : {}),
+    ...(spec.parent ? { parent: existingDir(spec.parent, "--parent") } : {}),
   };
 }
 
@@ -126,7 +133,7 @@ export async function runFsearch(cmd: string, f: MacFlags, ctx: MacContext): Pro
     case "ext": {
       const path = f.positional[0];
       if (!path) throw new Error("ev ext needs a path, e.g. 'ev ext ~/Development'");
-      const r = await byExtension(client(), resolveDir(path), ctx.intFlag(f, "--cap", 50_000), now);
+      const r = await byExtension(client(), existingDir(path, "ev ext"), ctx.intFlag(f, "--cap", 50_000), now);
       ctx.out(json ? JSON.stringify(r, null, 2) : renderMacExt(r, ctx.intFlag(f, "-n", 40)));
       return 0;
     }
@@ -138,7 +145,7 @@ export async function runFsearch(cmd: string, f: MacFlags, ctx: MacContext): Pro
     const path = f.positional[0];
     if (!path) throw new Error("ev big needs a path, e.g. 'ev big ~'");
     spec = ctx.buildSpec(f, [], ctx.intFlag(f, "-n", ctx.defaultLimit), "size");
-    spec.under = path;
+    spec.under = existingDir(path, "ev big");
     spec.type = spec.type ?? "files";
   } else {
     // Without --sort, find keeps fsearch's relevance ranking: that is what

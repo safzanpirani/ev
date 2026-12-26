@@ -10,7 +10,7 @@ import { makeLocate, defaultRun, mountPlan, currentMountPlan, PRUNE_PATHS, type 
 import { SizeAccumulator, cachedDu, cachedDuTree, defaultSizesDb, openSizes, saveSizes, walk } from "./sizes.ts";
 import { collect, grepLinux, toDu, toDuTree, toDupes, toExt, toFind, type Collected, type LxFindResult } from "./linux.ts";
 import type { DupesResult, NotCounted } from "./core.ts";
-import { resolveDir, type MacFlags } from "./maccli.ts";
+import { existingDir, withDirs, type MacFlags } from "./maccli.ts";
 
 export interface LinuxContext {
   buildSpec: (f: MacFlags, terms: string[], defaultLimit: number, defaultSort?: SortKey) => QuerySpec;
@@ -31,21 +31,6 @@ export interface LinuxContext {
 export const STAT_CAP = 2_000_000;
 /** Older than this, a listing says how old its index is. */
 const STALE_MS = 2 * 3600_000;
-
-/** ~ and relative paths resolved, and a missing folder refused rather than answered with 0B. */
-export function linuxDir(p: string, what: string): string {
-  const abs = resolveDir(p);
-  if (!existsSync(abs)) throw new Error(`${what}: '${abs}' does not exist on this machine`);
-  return abs;
-}
-
-function withDirs(spec: QuerySpec): QuerySpec {
-  return {
-    ...spec,
-    ...(spec.under ? { under: linuxDir(spec.under, "--under") } : {}),
-    ...(spec.parent ? { parent: linuxDir(spec.parent, "--parent") } : {}),
-  };
-}
 
 /** `ev raw` on Linux: the arguments go to plocate against ev's database, untouched. */
 export async function runLocateRaw(args: string[], ctx: Pick<LinuxContext, "out" | "err" | "run" | "locate">): Promise<number> {
@@ -160,7 +145,7 @@ export async function runLinux(cmd: string, f: MacFlags, ctx: LinuxContext): Pro
     case "du": {
       const path = f.positional[0];
       if (!path) throw new Error("ev du needs a path, e.g. 'ev du /mnt/shared'");
-      const root = linuxDir(path, "ev du");
+      const root = existingDir(path, "ev du");
       const depth = ctx.intFlag(f, "--depth", 1);
       const sizes = openSizes(ctx.sizesDb ?? defaultSizesDb());
       if (sizes?.total(root)) {
@@ -197,7 +182,7 @@ export async function runLinux(cmd: string, f: MacFlags, ctx: LinuxContext): Pro
     case "ext": {
       const path = f.positional[0];
       if (!path) throw new Error("ev ext needs a path, e.g. 'ev ext /mnt/shared'");
-      const c = await collect(locate, { terms: [], under: linuxDir(path, "ev ext"), type: "files" }, { cap, now });
+      const c = await collect(locate, { terms: [], under: existingDir(path, "ev ext"), type: "files" }, { cap, now });
       const r = toExt(c, cap);
       ctx.out(json ? JSON.stringify(r, null, 2) : renderExt(r, ctx.intFlag(f, "-n", 40)));
       if (!json) say(linuxNotes(c, locate.builtAt(), now, cap));

@@ -10,10 +10,10 @@ import { planLinks, applyLinks, undoLinks, parsePlan, type Journal, type LinkPla
 import { makeFsDeps } from "./fsdeps.ts";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createJournalWriter } from "./journal.ts";
-import { selectBackend, runFsearch, runFsearchRaw, LINK_ON_MAC } from "./maccli.ts";
+import { existingDir, selectBackend, runFsearch, runFsearchRaw, LINK_ON_MAC } from "./maccli.ts";
 import { grepMain, mainGrepSummary } from "./grep.ts";
 import { renderGrepLines } from "./macrender.ts";
-import { runLinux, runLocateRaw, linuxDupes, linuxDir, STAT_CAP } from "./linuxcli.ts";
+import { runLinux, runLocateRaw, linuxDupes, STAT_CAP } from "./linuxcli.ts";
 import { makeLocate } from "./locate.ts";
 
 const HELP = `ev — file search over Everything's index
@@ -492,7 +492,7 @@ async function main(argv: string[]): Promise<number> {
       const spec = buildSpec(f, f.positional, cap);
       if (backend === "fsearch") throw new Error(LINK_ON_MAC);
       const candidates = backend === "locate" ? await linuxDupes(makeLocate(), spec, roots(f), cap, Date.now()) : await dupes(es, spec, cap, roots(f));
-      const keep = (f.multi.get("--keep") ?? []).map((k) => (backend === "locate" ? linuxDir(k, "--keep") : k));
+      const keep = (f.multi.get("--keep") ?? []).map((k) => (backend === "locate" ? existingDir(k, "--keep") : k));
       plan = await planLinks(candidates.groups, fsDeps, { minSize, keep, onProgress: progress });
 
       const savePath = f.str.get("--save-plan");
