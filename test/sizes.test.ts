@@ -3,7 +3,7 @@ import { chmod, mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SizeAccumulator, saveSizes, openSizes, cachedDu, cachedDuTree } from "../src/sizes.ts";
+import { SizeAccumulator, saveSizes, openSizes, cachedDu, cachedDuTree, walk } from "../src/sizes.ts";
 
 test("folder totals reach every ancestor up to / and count a hard-linked file once", () => {
   const acc = new SizeAccumulator();
@@ -85,5 +85,60 @@ test("du lists a folder whose entries cannot be stat'ed", async () => {
     await chmod(locked, 0o755).catch(() => {});
     await rm(root, { recursive: true, force: true });
     await rm(`${root}-db`, { recursive: true, force: true });
+  }
+});
+
+/** A stand-in for find: prints the records and errors a real one would, for the root it is given. */
+async function fakeFind(dir: string, byRoot: Record<string, { records?: string[]; stderr?: string; end?: string }>): Promise<string> {
+  const path = join(dir, "find");
+  const cases = Object.entries(byRoot).map(([root, r]) =>
+    `'${root}') printf '%s\\0' ${(r.records ?? []).map((x) => `'${x}'`).join(" ")}; printf '%s' "${r.stderr ?? ""}" >&2; ${r.end ?? "exit 0"};;`);
+  await writeFile(path, `#!/bin/sh\ncase "$1" in\n${cases.join("\n")}\nesac\n`);
+  await chmod(path, 0o755);
+  return path;
+}
+
+// Papercut 73e9c6: /srv showed 0B although a btrfs subvolume in it held 81 GB, and root-only
+// trees were missing without a word.
+test("walk enters subvolumes that are no mounts, and du names what it could not count", async () => {
+  const dir = realpathSync(await mkdtemp(join(tmpdir(), "ev-walk-")));
+  try {
+    const find = await fakeFind(dir, {
+      "/": {
+        records: ["d 1 40:1 1 /", "d 1 40:2 1 /srv", "d 1 41:1 1 /srv/strata", "d 1 42:1 1 /home", "d 1 43:1 1 /.snapshots/7/snapshot", "d 1 40:3 1 /secret"],
+        stderr: "find: '/secret': Permission denied\nfind: '/tmp/gone': No such file or directory\n",
+        end: "exit 1",
+      },
+      "/srv/strata": { records: ["d 1 41:1 1 /srv/strata", "f 81 41:9 1 /srv/strata/model.bin"] },
+    });
+    const acc = new SizeAccumulator();
+    const missing = await walk(["/"], [], acc, new Set(["/", "/home"]), find);
+    expect(acc.dirs.get("/srv")).toEqual({ bytes: 81, files: 1 });
+    expect(missing.sort((a, b) => a.path.localeCompare(b.path))).toEqual([
+      { path: "/.snapshots/7/snapshot", why: "snapshot" },
+      { path: "/secret", why: "permission denied" },
+    ]);
+    saveSizes(join(dir, "sizes.db"), acc, missing);
+    const cache = openSizes(join(dir, "sizes.db"))!;
+    try {
+      expect(cache.notCounted("/srv")).toEqual([]);
+      expect(cachedDu(cache, "/", 5).notCounted).toHaveLength(2);
+      expect(cachedDu(cache, "/srv", 5).notCounted).toBeUndefined();
+      expect(cache.notCounted("/secret/deeper")).toHaveLength(1);
+    } finally {
+      cache.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a walk that is cut short fails instead of replacing the cache with half a tree", async () => {
+  const dir = realpathSync(await mkdtemp(join(tmpdir(), "ev-walk-")));
+  try {
+    const find = await fakeFind(dir, { "/": { records: ["d 1 40:1 1 /"], end: "kill -9 $$" } });
+    await expect(walk(["/"], [], new SizeAccumulator(), new Set(), find)).rejects.toThrow(/cut short.*SIGKILL/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });

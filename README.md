@@ -73,6 +73,9 @@ ev doctor
   each mount once with `find -printf` and stores every folder's total in SQLite.
   `du` reads folder totals from it and stats only the loose files of the folders
   it shows. A folder the cache does not know is added up at query time.
+  A btrfs subvolume that is not a mount of its own is walked too; snapshots are
+  not. `du` ends with a `Not counted:` line (JSON: `notCounted`) when folders in
+  it could not be read, so an unreadable tree is not taken for an empty one.
 - **Names and folder totals are as fresh as the last `ev index`; file sizes and
   dates are current.** A listing says when matched entries no longer exist and
   when the index is more than two hours old.

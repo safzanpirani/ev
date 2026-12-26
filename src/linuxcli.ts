@@ -9,7 +9,7 @@ import { mainGrepSummary } from "./grep.ts";
 import { makeLocate, defaultRun, mountPlan, currentMountPlan, PRUNE_PATHS, type LocateClient, type MountPlan, type Run } from "./locate.ts";
 import { SizeAccumulator, cachedDu, cachedDuTree, defaultSizesDb, openSizes, saveSizes, walk } from "./sizes.ts";
 import { collect, grepLinux, toDu, toDuTree, toDupes, toExt, toFind, type Collected, type LxFindResult } from "./linux.ts";
-import type { DupesResult } from "./core.ts";
+import type { DupesResult, NotCounted } from "./core.ts";
 import { resolveDir, type MacFlags } from "./maccli.ts";
 
 export interface LinuxContext {
@@ -65,6 +65,14 @@ export function linuxNotes(c: Pick<Collected, "gone" | "sampled" | "matched">, b
   return notes;
 }
 
+/** One line that names folders missing from the totals, so 0B is not read as empty. */
+export function notCountedNote(missing: NotCounted[]): string[] {
+  if (!missing.length) return [];
+  const shown = missing.slice(0, 5).map((m) => `${m.path} (${m.why})`).join(", ");
+  const more = missing.length > 5 ? ` and ${(missing.length - 5).toLocaleString()} more` : "";
+  return [`-- Not counted: ${shown}${more}. The real totals are larger.`];
+}
+
 /**
  * Answer one verb. Returns undefined to hand `link` back to cli.ts, which
  * plans and applies with candidates from `linuxDupes`.
@@ -97,16 +105,17 @@ export async function runLinux(cmd: string, f: MacFlags, ctx: LinuxContext): Pro
       if (!quiet) ctx.err(`-- sizes: walking ${roots.join(", ")}`);
       const start = Date.now();
       const acc = new SizeAccumulator();
-      await walk(roots, [...PRUNE_PATHS, ...plan.prune], acc);
+      const missing = await walk(roots, [...PRUNE_PATHS, ...plan.prune], acc);
       const sizesPath = ctx.sizesDb ?? defaultSizesDb();
-      saveSizes(sizesPath, acc);
+      saveSizes(sizesPath, acc, missing);
       const sizesMs = Date.now() - start;
 
-      if (json) ctx.out(JSON.stringify({ names: { db: locate.db, ms: names.ms, entries }, sizes: { db: sizesPath, ms: sizesMs, folders: acc.dirs.size, files: acc.files } }));
+      if (json) ctx.out(JSON.stringify({ names: { db: locate.db, ms: names.ms, entries }, sizes: { db: sizesPath, ms: sizesMs, folders: acc.dirs.size, files: acc.files, notCounted: missing.length } }));
       else {
         ctx.out([
           `-- names: ${entries.toLocaleString()} entries in ${duration(names.ms)} (${locate.db}).`,
           `-- sizes: ${acc.dirs.size.toLocaleString()} folders over ${acc.files.toLocaleString()} files in ${duration(sizesMs)} (${sizesPath}).`,
+          ...notCountedNote(missing),
         ].join("\n"));
       }
       return 0;
@@ -155,6 +164,7 @@ export async function runLinux(cmd: string, f: MacFlags, ctx: LinuxContext): Pro
       const depth = ctx.intFlag(f, "--depth", 1);
       const sizes = openSizes(ctx.sizesDb ?? defaultSizesDb());
       if (sizes?.total(root)) {
+        const gaps = notCountedNote(sizes.notCounted(root));
         try {
           if (depth > 1) {
             const t = cachedDuTree(sizes, root, depth, ctx.intFlag(f, "-n", 12));
@@ -163,6 +173,7 @@ export async function runLinux(cmd: string, f: MacFlags, ctx: LinuxContext): Pro
             const r = cachedDu(sizes, root, ctx.intFlag(f, "-n", 40));
             ctx.out(json ? JSON.stringify(r, null, 2) : renderDu(r));
           }
+          if (!json) say(gaps);
           if (!json && now - sizes.builtAt > STALE_MS) say([`-- Folder totals come from the index built ${duration(now - sizes.builtAt)} ago; loose files are current. 'ev index' refreshes it.`]);
         } finally {
           sizes.close();

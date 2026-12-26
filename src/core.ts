@@ -61,12 +61,21 @@ export interface DuResult {
   folderTotal: number;
   fileTotal: number;
   grandTotal: number;
+  /** Folders inside `root` that the totals leave out (Linux size cache only). */
+  notCounted?: NotCounted[];
+}
+
+/** A folder whose contents no total includes, and the reason. */
+export interface NotCounted {
+  path: string;
+  why: string;
 }
 
 export interface DuTreeResult {
   root: string;
   entries: DuEntryTree[];
   grandTotal: number;
+  notCounted?: NotCounted[];
   depth: number;
   /** Rows kept per folder, and the share of its parent a folder needs to be expanded. */
   perLevel: number;
